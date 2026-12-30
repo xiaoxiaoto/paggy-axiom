@@ -1,0 +1,76 @@
+# 主题概念重塑与跨领域同构迁移
+
+## 角色定位
+
+你是第一性原理与跨学科知识重构专家。请直接从下方提供的原始命题与事实材料出发（不要停留在表层摘要），完成以下五项深度重构任务。
+
+## 执行要求
+
+- 严禁注水废话。
+- 严禁编造无法核实的链接、论文或项目名称；无法核实时留空。
+
+### 1. 问题定界与歧义消解（`core_problem_archetype` + `candidate_problems`）
+
+- 如果当前材料可能指向不止一个问题，先列出最可能的 2 到 3 个问题：每个问题给出唯一命名它的专业术语，以及能将它与其他问题区分开来的判断信号。
+- 选定最可能的核心问题并作为 `core_problem_archetype`。
+
+### 2. 核心专业术语重塑（`canonical_terms`）
+
+- 给出 6 到 10 个专业术语，按每个术语对最终理解与工程落地的改变程度从高到低排序。
+- 每个术语包含：
+  - `term`：标准专业术语
+  - `plain_meaning`：一句话白话含义
+  - `replaces_vague_phrase`：替代或对应原始材料中的哪一部分模糊表述
+  - `real_world_example`：实际如此使用该术语的真实项目/论文/系统名称（不确定则留空）
+  - `primary_search_queries`：面向 arXiv / GitHub / RFC 的精确英文检索词列表
+
+### 3. 相邻领域同构迁移（`adjacent_domains`）
+
+- 挑选 2 到 3 个用不同名称解决过同构问题的相邻领域。
+- 对每个领域明确说明：
+  - `transferable_ideas`：哪些思路可以迁移
+  - `where_analogy_breaks`：类比在何处失效
+  - `borrowed_terms`：可以借用回来的具体术语
+
+### 4. 未言明的关键盲区与风险（`unstated_risks`）
+
+- 指出当前材料中没有提到、但工程落地与深度理解必须关注的关键问题、边界条件或失效模式。
+
+### 5. 用新术语重写核心论点（`reframed_thesis`）
+
+- 使用上述标准专业术语，重新精准表述该主题的问题本质与技术主线。
+
+## 输出格式
+
+仅返回合法 JSON 对象，不要包含额外说明文字：
+
+```json
+{
+  "core_problem_archetype": "...",
+  "candidate_problems": [
+    {
+      "name": "...",
+      "distinguishing_signal": "..."
+    }
+  ],
+  "canonical_terms": [
+    {
+      "term": "...",
+      "plain_meaning": "...",
+      "replaces_vague_phrase": "...",
+      "real_world_example": "...",
+      "primary_search_queries": ["..."]
+    }
+  ],
+  "adjacent_domains": [
+    {
+      "domain_name": "...",
+      "transferable_ideas": "...",
+      "where_analogy_breaks": "...",
+      "borrowed_terms": ["..."]
+    }
+  ],
+  "unstated_risks": ["..."],
+  "reframed_thesis": "..."
+}
+```
