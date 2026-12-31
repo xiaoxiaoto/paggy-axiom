@@ -31,13 +31,20 @@ class PropositionExtractorAgent:
         digest = hashlib.sha256(f"{doc_id}|{topic}|{statement}".encode()).hexdigest()[:12]
         return f"p-{digest}"
 
-    def extract(self, doc: DocumentEnvelope, body_markdown: str) -> tuple[list[AtomicProposition], int]:
+    def extract(
+        self,
+        doc: DocumentEnvelope,
+        body_markdown: str,
+        existing_topics: list[str] | None = None,
+    ) -> tuple[list[AtomicProposition], int]:
         """抽取原子命题并附加确定性一手锚点，返回 (propositions, total_tokens)。"""
         anchors = self._primary_source_client.extract_anchors(body_markdown)
+        existing_topics_block = "\n".join(f"- {t}" for t in existing_topics[:50]) if existing_topics else ""
         user_prompt = PromptTemplateManager.apply_prompt_template(
             self._USER_PROMPT_NAME,
             title=doc.title,
             published_at=doc.published_at.isoformat(),
+            existing_topics_block=existing_topics_block,
             body_markdown=body_markdown[:8000],
         )
         result = self._agent.run_sync(user_prompt)

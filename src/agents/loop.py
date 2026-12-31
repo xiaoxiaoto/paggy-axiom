@@ -3,6 +3,7 @@
 from collections.abc import Callable
 
 from pydantic_ai import Agent, UsageLimits
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 
 from src.contracts.domains.agent_loop import AgentLoopTrace, LoopStepRecord
@@ -37,6 +38,7 @@ class AgentLoopRunner:
         verifier: Callable[[OutputT], tuple[bool, str]] | None = None,
         budget_checker: Callable[[], None] | None = None,
         on_tokens: Callable[[int], None] | None = None,
+        fallback_output: OutputT | None = None,
     ) -> tuple[OutputT, AgentLoopTrace]:
         """执行「Act(Tool-Calling) -> Verify -> Reflect」循环，直至校验通过或达到最大轮次。"""
         effective_max_iters = max(1, max_iterations)
@@ -55,12 +57,34 @@ class AgentLoopRunner:
             if budget_checker is not None:
                 budget_checker()
 
-            result = agent.run_sync(
-                current_prompt,
-                deps=deps,
-                message_history=message_history,
-                usage_limits=usage_limits,
-            )
+            try:
+                result = agent.run_sync(
+                    current_prompt,
+                    deps=deps,
+                    message_history=message_history,
+                    usage_limits=usage_limits,
+                )
+            except UsageLimitExceeded as exc:
+                if last_output is None and fallback_output is None:
+                    raise
+                if last_output is None:
+                    last_output = fallback_output
+                recorded_tools = getattr(deps, "tool_calls_made", None)
+                partial_tools = [str(t) for t in recorded_tools] if isinstance(recorded_tools, list) else []
+                new_partial_tools = partial_tools[total_tool_calls:] if len(partial_tools) >= total_tool_calls else []
+                total_tool_calls += len(new_partial_tools)
+                steps.append(
+                    LoopStepRecord(
+                        iteration=iteration,
+                        phase="act",
+                        tool_calls=new_partial_tools,
+                        tokens_used=0,
+                        verifier_passed=False,
+                        feedback=str(exc),
+                    )
+                )
+                stop_reason = "request_limit_reached"
+                break
             iter_tokens = result.usage.total_tokens
             total_tokens += iter_tokens
             if on_tokens is not None and iter_tokens > 0:

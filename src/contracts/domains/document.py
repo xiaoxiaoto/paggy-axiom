@@ -108,3 +108,50 @@ class IngestSummary(BaseModel):
     heuristic_rejected_count: int = 0
     accepted_count: int = 0
     failed_count: int = 0
+    error: str = ""
+
+
+class SourceSpec(BaseModel):
+    """声明式多数据源配置条目（用于配置文件与批量异步采集）。"""
+
+    enabled: bool = True
+    source_type: SourceType
+    source_name: str = ""
+    query_key: str = "default"
+    keywords: list[str] = Field(default_factory=list)
+    feed_url: str = ""
+    opml_path: str = "configs/curated_feeds.opml"
+    arxiv_category: str = "cs.AI"
+    hf_date: str = ""
+    repo: str = ""
+    include_readme: bool = False
+    min_points: int = 30
+    tag: str = ""
+    subreddit: str = "LocalLLaMA"
+    reddit_sort: str = "hot"
+    status_urls: list[str] = Field(default_factory=list)
+    channel_id: str = ""
+    video_ids: list[str] = Field(default_factory=list)
+    spec_source: str = "ietf"
+    spec_urls: list[str] = Field(default_factory=list)
+    max_results: int = 10
+    min_citations: int = 5
+    min_stars: int = 100
+    enrich_full_text: bool = True
+    timeout_seconds: float = 15.0
+
+
+class BatchIngestSummary(BaseModel):
+    """多数据源异步并发收集的汇总统计摘要。"""
+
+    query_key: str = "default"
+    total_sources: int = 0
+    succeeded_sources: int = 0
+    failed_sources: int = 0
+    fetched_count: int = 0
+    skipped_existing_count: int = 0
+    dedup_rejected_count: int = 0
+    heuristic_rejected_count: int = 0
+    accepted_count: int = 0
+    failed_count: int = 0
+    source_summaries: list[IngestSummary] = Field(default_factory=list)

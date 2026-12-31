@@ -15,6 +15,7 @@ def test_all_agent_prompt_templates_render_with_standard_markdown() -> None:
         "gap_analysis_system",
         "research_system",
         "synthesis_write_system",
+        "citation_nli_system",
         "orchestrator_system",
     ]
     for name in system_templates:
@@ -70,6 +71,10 @@ def test_all_agent_prompt_templates_render_with_standard_markdown() -> None:
             gap_block="知识缺口",
         ),
         PromptTemplateManager.apply_prompt_template(
+            "citation_nli_user",
+            claim_evidence_pairs="### Pair 1\n- claim: 测试断言\n- evidence: 测试证据",
+        ),
+        PromptTemplateManager.apply_prompt_template(
             "orchestrator_user",
             goal="编译待处理文档并深挖 PagedAttention",
         ),
@@ -80,4 +85,4 @@ def test_all_agent_prompt_templates_render_with_standard_markdown() -> None:
 
     prompts_dir = Path("src/agents/prompts")
     all_j2 = sorted(p.stem.removesuffix(".md") for p in prompts_dir.glob("*.md.j2") if p.name != "current_time.md.j2")
-    assert len(all_j2) == 16
+    assert len(all_j2) == 18

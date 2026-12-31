@@ -4,7 +4,11 @@
 
 - **标题**：{{ title }}
 - **发布时间**：{{ published_at }}
+{% if existing_topics_block %}
+## 已有规范主题列表（语义一致时必须优先复用）
 
+{{ existing_topics_block }}
+{% endif %}
 ## 正文
 
 {{ body_markdown }}

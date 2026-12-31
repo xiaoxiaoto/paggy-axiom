@@ -74,3 +74,18 @@ class ResearchLoopOutput(BaseModel):
     summary: str = ""
     queries_executed: list[str] = Field(default_factory=list)
     sufficient: bool = True
+
+
+class CitationNliVerdict(BaseModel):
+    """单条断言与其所引原文片段的语义蕴含核验判定。"""
+
+    claim: str
+    ref_id: str
+    verdict: str = Field(description="SUPPORTED | UNSUPPORTED | CONTRADICTED")
+    reason: str = ""
+
+
+class CitationNliOutput(BaseModel):
+    """L5 批量引用语义蕴含（NLI）核验结构化输出。"""
+
+    verdicts: list[CitationNliVerdict] = Field(default_factory=list)

@@ -10,7 +10,7 @@ class LlmSettings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_timeout_seconds: float = 60.0
-    daily_token_budget: int = 500_000
+    daily_token_budget: int = 500_000  # < 0（如 -1）表示不设上限
     wiki_git_auto_commit: bool = True
     synthesis_min_propositions: int = 3
     agent_loop_max_requests: int = 8

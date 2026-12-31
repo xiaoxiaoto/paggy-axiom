@@ -33,6 +33,8 @@ class DeepSynthesisService:
         self._git_auto_commit = git_auto_commit
 
     def _check_budget(self) -> None:
+        if self._daily_token_budget < 0:
+            return
         used = self._state_repo.get_daily_token_usage()
         if used >= self._daily_token_budget:
             raise BudgetExceededError(f"已达当日 Token 预算上限（{used} >= {self._daily_token_budget}）。")

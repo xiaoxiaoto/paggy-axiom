@@ -22,6 +22,7 @@ from pydantic_ai.usage import RequestUsage
 from main import app
 from src.agents.fusion_agent import KnowledgeFusionAgent
 from src.agents.judge_agent import RubricJudgeAgent
+from src.agents.orchestrator_agent import AxiomOrchestratorAgent
 from src.agents.proposition_agent import PropositionExtractorAgent
 from src.agents.reframe_agent import TopicReframeAgent
 from src.agents.synthesis_agent import DeepSynthesisAgent
@@ -30,10 +31,12 @@ from src.commons.canonicalizer import UrlCanonicalizer
 from src.contracts.domains.document import AtomicProposition, DocumentEnvelope, PrimaryAnchor, Provenance
 from src.contracts.domains.synthesis import PrimarySourceEvidence
 from src.contracts.enums.pipeline import DocStatus, EpistemicStatus, SourceType
+from src.contracts.errors.axiom import BudgetExceededError
 from src.repositories.kb_repository import KnowledgeBaseRepository
 from src.repositories.state_repository import StateRepository
 from src.services.compile_wiki_service import CompileWikiService
 from src.services.deep_synthesis_service import DeepSynthesisService
+from src.services.orchestrator_service import OrchestratorService
 
 
 def _extract_user_text(messages: list[ModelMessage]) -> str:
@@ -492,3 +495,66 @@ def test_http_health_and_v1_status_routes() -> None:
     assert "daily_token_budget" in status_resp.json()
     assert client.get("/v1/topics").status_code == 200
     assert client.get("/v1/traces").status_code == 200
+
+
+def test_negative_daily_token_budget_disables_limit(tmp_path: Path) -> None:
+    """daily_token_budget < 0（如 -1）时不触发预算熔断，正数超限时正常熔断。"""
+    state_repo = StateRepository(tmp_path / "state.db")
+    kb_repo = KnowledgeBaseRepository(tmp_path / "kb")
+    state_repo.add_token_usage(1_000_000)
+
+    dummy_model = FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart(content="ok")]))
+    primary_client = PrimarySourceClient()
+    compile_unlimited = CompileWikiService(
+        state_repo=state_repo,
+        kb_repo=kb_repo,
+        judge_agent=RubricJudgeAgent(model=dummy_model),
+        extractor_agent=PropositionExtractorAgent(model=dummy_model, primary_source_client=primary_client),
+        fusion_agent=KnowledgeFusionAgent(model=dummy_model),
+        daily_token_budget=-1,
+        git_auto_commit=False,
+    )
+    synthesis_unlimited = DeepSynthesisService(
+        state_repo=state_repo,
+        kb_repo=kb_repo,
+        primary_source_client=primary_client,
+        reframe_agent=TopicReframeAgent(model=dummy_model),
+        synthesis_agent=DeepSynthesisAgent(model=dummy_model),
+        daily_token_budget=-1,
+        git_auto_commit=False,
+    )
+    orchestrator_unlimited = OrchestratorService(
+        state_repo=state_repo,
+        compile_service=compile_unlimited,
+        synthesis_service=synthesis_unlimited,
+        orchestrator_agent=AxiomOrchestratorAgent(model=dummy_model),
+        daily_token_budget=-1,
+    )
+
+    assert compile_unlimited.run(limit=1).evaluated_docs == 0
+    compile_unlimited._check_budget()
+    assert synthesis_unlimited.run(topic="NonExistent").article_path == ""
+    orchestrator_unlimited._check_budget()
+
+    compile_limited = CompileWikiService(
+        state_repo=state_repo,
+        kb_repo=kb_repo,
+        judge_agent=RubricJudgeAgent(model=dummy_model),
+        extractor_agent=PropositionExtractorAgent(model=dummy_model, primary_source_client=primary_client),
+        fusion_agent=KnowledgeFusionAgent(model=dummy_model),
+        daily_token_budget=500_000,
+        git_auto_commit=False,
+    )
+    synthesis_limited = DeepSynthesisService(
+        state_repo=state_repo,
+        kb_repo=kb_repo,
+        primary_source_client=primary_client,
+        reframe_agent=TopicReframeAgent(model=dummy_model),
+        synthesis_agent=DeepSynthesisAgent(model=dummy_model),
+        daily_token_budget=500_000,
+        git_auto_commit=False,
+    )
+    with pytest.raises(BudgetExceededError):
+        compile_limited._check_budget()
+    with pytest.raises(BudgetExceededError):
+        synthesis_limited.run(topic="NonExistent")

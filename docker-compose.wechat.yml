@@ -1,0 +1,58 @@
+services:
+  we-mp-rss:
+    image: ghcr.io/rachelos/we-mp-rss:latest
+    container_name: paggy-axiom-we-mp-rss
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8001"
+    shm_size: "1gb"
+    command:
+      - /bin/bash
+      - -c
+      - |
+        sed -i 's/BROWSER_TYPE=webkit/BROWSER_TYPE=chromium/' /app/environment.sh
+        python3 - <<'PY'
+        p = "/app/driver/wx.py"
+        s = open(p, "r", encoding="utf-8").read()
+        s = s.replace('wait_for_load_state("networkidle", timeout=10000)', 'wait_for_load_state("networkidle", timeout=2000)')
+        s = s.replace(
+            'self.controller = PlaywrightController()',
+            'self.controller = PlaywrightController(apply_anti_crawler=False, user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")',
+        )
+        s = s.replace(
+            'await driver.open_url(self.WX_LOGIN)',
+            'await driver.page.route("**/*1401*", lambda r: r.abort())\n            await driver.page.route("**/*1301*", lambda r: r.abort())\n            await driver.page.route("**/open.weixin.qq.com/**", lambda r: r.abort())\n            await driver.open_url(self.WX_LOGIN)',
+        )
+        old = '            await qrcode.screenshot(path=self.wx_login_url)'
+        new = (
+            '            import base64 as _b64\n'
+            '            _data_url = await page.evaluate("""(sel) => {\n'
+            '                const img = document.querySelector(sel);\n'
+            '                const cv = document.createElement("canvas");\n'
+            '                cv.width = img.naturalWidth; cv.height = img.naturalHeight;\n'
+            '                cv.getContext("2d").drawImage(img, 0, 0);\n'
+            '                return cv.toDataURL("image/png");\n'
+            '            }""", qr_tag)\n'
+            '            with open(self.wx_login_url, "wb") as _f:\n'
+            '                _f.write(_b64.b64decode(_data_url.split(",", 1)[1]))'
+        )
+        assert old in s, "wx.py screenshot line not found"
+        s = s.replace(old, new, 1)
+        s = s.replace(
+            'def handle_frame_navigated(frame):\n                current_url = frame.url',
+            'def handle_frame_navigated(frame):\n                current_url = frame.url\n                print(f"[WX_NAV] {current_url}", flush=True)',
+        )
+        s = s.replace(
+            'def handle_frame_navigated(frame):\r\n                current_url = frame.url',
+            'def handle_frame_navigated(frame):\r\n                current_url = frame.url\r\n                print(f"[WX_NAV] {current_url}", flush=True)',
+        )
+        open(p, "w", encoding="utf-8").write(s)
+        PY
+        exec /app/start.sh
+    environment:
+      - DB=sqlite:////app/data/we_mp_rss.db
+      - USERNAME=${WE_MP_RSS_USER:-admin}
+      - PASSWORD=${WE_MP_RSS_PASS:-admin@123}
+      - BROWSER_TYPE=chromium
+    volumes:
+      - ./data/we-mp-rss:/app/data

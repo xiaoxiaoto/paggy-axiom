@@ -89,6 +89,36 @@ class ResearchToolset:
             return "\n".join(lines)
 
         @agent.tool
+        async def search_academic_graph(
+            ctx: RunContext[ResearchToolDeps],
+            query: str,
+            max_results: int = 2,
+        ) -> str:
+            """检索 Semantic Scholar 与 OpenAlex 开放学术图谱（含引用数），用于高权威一手文献溯源。"""
+            ctx.deps.tool_calls_made.append("search_academic_graph")
+            bounded_max = max(1, min(max_results, 4))
+            s2_items, oa_items = await asyncio.gather(
+                asyncio.to_thread(
+                    ctx.deps.primary_source_client.search_semantic_scholar,
+                    query=query,
+                    max_results=bounded_max,
+                ),
+                asyncio.to_thread(
+                    ctx.deps.primary_source_client.search_openalex,
+                    query=query,
+                    max_results=bounded_max,
+                ),
+            )
+            merged = [*s2_items, *oa_items]
+            if not merged:
+                return f"检索词 '{query}' 在 Semantic Scholar / OpenAlex 均未命中，请尝试更标准的英文术语。"
+            lines: list[str] = []
+            for item in merged:
+                ctx.deps.collected_evidences[item.url] = item
+                lines.append(f"- [{item.anchor_type}] {item.title} ({item.url}): {item.excerpt[:400]}")
+            return "\n".join(lines)
+
+        @agent.tool
         def inspect_topic_propositions(
             ctx: RunContext[ResearchToolDeps],
             include_superseded: bool = True,

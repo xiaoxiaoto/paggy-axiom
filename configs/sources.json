@@ -1,0 +1,84 @@
+[
+  {
+    "enabled": true,
+    "source_type": "arxiv_search",
+    "source_name": "arxiv_search",
+    "arxiv_category": "cs.AI",
+    "max_results": 8,
+    "timeout_seconds": 15.0,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "semantic_scholar",
+    "source_name": "openalex_papers",
+    "max_results": 8,
+    "min_citations": 5,
+    "timeout_seconds": 15.0,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "github_search",
+    "source_name": "github_search",
+    "max_results": 6,
+    "min_stars": 200,
+    "timeout_seconds": 12.0,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "opml",
+    "source_name": "opml_curated",
+    "opml_path": "configs/curated_feeds.opml",
+    "enrich_full_text": false,
+    "timeout_seconds": 8.0,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "hacker_news",
+    "source_name": "hacker_news",
+    "min_points": 50,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "lobsters",
+    "source_name": "lobsters_hottest",
+    "min_points": 20,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "hf_papers",
+    "source_name": "hf_daily_papers",
+    "min_points": 15,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "reddit",
+    "source_name": "reddit_localllama",
+    "subreddit": "LocalLLaMA",
+    "reddit_sort": "hot",
+    "min_points": 50,
+    "query_key": "default",
+    "keywords": []
+  },
+  {
+    "enabled": true,
+    "source_type": "rfc",
+    "source_name": "rfc_ietf",
+    "spec_source": "ietf",
+    "query_key": "default",
+    "keywords": []
+  }
+]

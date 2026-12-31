@@ -9,8 +9,20 @@ class SourceType(StrEnum):
     WECHAT_RSS = "wechat_rss"
     WECHAT_SEARCH = "wechat_search"
     RSS = "rss"
+    OPML = "opml"
     ARXIV = "arxiv"
+    ARXIV_SEARCH = "arxiv_search"
+    SEMANTIC_SCHOLAR = "semantic_scholar"
+    HF_PAPERS = "hf_papers"
     GITHUB = "github"
+    GITHUB_SEARCH = "github_search"
+    HACKER_NEWS = "hacker_news"
+    LOBSTERS = "lobsters"
+    REDDIT = "reddit"
+    X = "x"
+    YOUTUBE = "youtube"
+    PODCAST = "podcast"
+    RFC = "rfc"
 
 
 class DocStatus(StrEnum):

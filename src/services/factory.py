@@ -79,6 +79,7 @@ class PipelineFactory:
                 min_char_count=cfg.min_char_count,
                 max_ad_hits=cfg.max_ad_hits,
             ),
+            allowed_lateness_hours=24,
         )
 
     @classmethod
@@ -94,11 +95,17 @@ class PipelineFactory:
         return CompileWikiService(
             state_repo=state_repo or cls.build_state_repo(cfg),
             kb_repo=kb_repo or KnowledgeBaseRepository(cfg.kb_root),
-            judge_agent=RubricJudgeAgent(resolved_model, pass_score=cfg.quality_pass_score),
+            judge_agent=RubricJudgeAgent(
+                resolved_model,
+                pass_score=cfg.quality_pass_score,
+                min_dimension_score=cfg.quality_min_dimension_score,
+            ),
             extractor_agent=PropositionExtractorAgent(resolved_model, cls._get_primary_source_client()),
             fusion_agent=KnowledgeFusionAgent(resolved_model, max_requests=cfg.agent_loop_max_requests),
             daily_token_budget=cfg.daily_token_budget,
             git_auto_commit=cfg.wiki_git_auto_commit,
+            wiki_min_active_propositions=cfg.wiki_min_active_propositions,
+            wiki_require_primary_anchor=cfg.wiki_require_primary_anchor,
         )
 
     @classmethod
@@ -121,6 +128,7 @@ class PipelineFactory:
                 max_requests=cfg.agent_loop_max_requests,
                 max_revisions=cfg.synthesis_max_revisions,
                 min_grounding_rate=cfg.synthesis_min_grounding_rate,
+                enable_semantic_nli=True,
             ),
             daily_token_budget=cfg.daily_token_budget,
             git_auto_commit=cfg.wiki_git_auto_commit,
@@ -145,5 +153,8 @@ class PipelineFactory:
                 cfg, model=resolved_model, state_repo=state_repo, kb_repo=kb_repo
             ),
             orchestrator_agent=AxiomOrchestratorAgent(resolved_model, max_requests=cfg.agent_loop_max_requests),
+            ingest_service=cls.build_ingest_service(cfg),
+            sources_config_path=cfg.sources_config_path,
+            ingest_max_concurrency=cfg.ingest_max_concurrency,
             daily_token_budget=cfg.daily_token_budget,
         )

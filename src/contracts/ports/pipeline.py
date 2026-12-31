@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from src.contracts.domains.agent_loop import AgentLoopTrace
+from src.contracts.domains.document import BatchIngestSummary
 from src.contracts.domains.synthesis import CompileSummary, SynthesisSummary
 
 
@@ -19,6 +20,14 @@ class PipelinePort(Protocol):
 
     def list_loop_traces(self, loop_name: str | None = None, limit: int = 20) -> list[AgentLoopTrace]:
         """查询最近的 Agent Loop 执行轨迹。"""
+        ...
+
+    async def run_ingest_all(
+        self,
+        keywords: list[str] | None = None,
+        query_key: str | None = None,
+    ) -> BatchIngestSummary:
+        """从多数据源配置文件异步并发采集增量文档。"""
         ...
 
     def run_compile(self, limit: int = 20) -> CompileSummary:

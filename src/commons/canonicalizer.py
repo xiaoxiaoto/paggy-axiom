@@ -2,11 +2,17 @@
 
 import hashlib
 import operator
+import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
 class UrlCanonicalizer:
     """剥离追踪参数并生成稳定文档标识。"""
+
+    _ARXIV_ID_RE: re.Pattern[str] = re.compile(
+        r"arxiv\.org/(?:abs|pdf|html)/((?:[a-z-]+/\d{7})|(?:\d{4}\.\d{4,5}))(?:v\d+)?",
+        re.IGNORECASE,
+    )
 
     _DROP_QUERY_KEYS: frozenset[str] = frozenset(
         {
@@ -64,3 +70,11 @@ class UrlCanonicalizer:
     def make_doc_id(cls, canonical_url: str) -> str:
         """基于规范化 URL 生成 16 位稳定短 ID。"""
         return hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()[:16]
+
+    @classmethod
+    def canonical_source_key(cls, url: str) -> str:
+        """生成跨格式去重键：将同一篇 arXiv 的 abs/html/pdf/版本号合并为同一标识。"""
+        match = cls._ARXIV_ID_RE.search(url)
+        if match is not None:
+            return f"arxiv:{match.group(1).lower()}"
+        return cls.canonicalize_url(url)

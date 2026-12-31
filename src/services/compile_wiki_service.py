@@ -8,6 +8,7 @@ from itertools import starmap
 from src.agents.fusion_agent import KnowledgeFusionAgent
 from src.agents.judge_agent import RubricJudgeAgent
 from src.agents.proposition_agent import PropositionExtractorAgent
+from src.commons.canonicalizer import UrlCanonicalizer
 from src.contracts.domains.document import AtomicProposition, DocumentEnvelope, QualityScore
 from src.contracts.domains.synthesis import CompileSummary
 from src.contracts.enums.pipeline import DocStatus, EpistemicStatus, FusionAction
@@ -55,6 +56,8 @@ class CompileWikiService:
         daily_token_budget: int = 500_000,
         git_auto_commit: bool = True,
         max_concurrency: int = 8,
+        wiki_min_active_propositions: int = 1,
+        wiki_require_primary_anchor: bool = False,
     ) -> None:
         self._state_repo = state_repo
         self._kb_repo = kb_repo
@@ -64,8 +67,34 @@ class CompileWikiService:
         self._daily_token_budget = daily_token_budget
         self._git_auto_commit = git_auto_commit
         self._max_concurrency = max(1, max_concurrency)
+        self._wiki_min_active_propositions = max(1, wiki_min_active_propositions)
+        self._wiki_require_primary_anchor = wiki_require_primary_anchor
+
+    @staticmethod
+    def _has_independent_corroboration(target: AtomicProposition, candidate: AtomicProposition) -> bool:
+        """防循环报道（Circular Reporting）：仅当新证据来自独立一手源/文档时才允许升级为 VERIFIED。"""
+        if target.provenance.doc_id == candidate.provenance.doc_id:
+            return False
+        target_src = UrlCanonicalizer.canonical_source_key(target.provenance.source_url)
+        cand_src = UrlCanonicalizer.canonical_source_key(candidate.provenance.source_url)
+        if target_src == cand_src:
+            return False
+        target_anchors = {UrlCanonicalizer.canonical_source_key(a.url) for a in target.primary_anchors}
+        cand_anchors = {UrlCanonicalizer.canonical_source_key(a.url) for a in candidate.primary_anchors}
+        return not (target_anchors and cand_anchors and cand_anchors <= target_anchors)
+
+    def _is_topic_wiki_eligible(self, propositions: list[AtomicProposition]) -> bool:
+        """判断主题是否达到落盘 LLM Wiki 的高质量准入门槛（未达标先留在 SQLite 孵化池）。"""
+        active = [p for p in propositions if p.epistemic_status != EpistemicStatus.SUPERSEDED]
+        if len(active) < self._wiki_min_active_propositions:
+            return False
+        if not self._wiki_require_primary_anchor:
+            return True
+        return any(bool(p.primary_anchors) or p.epistemic_status == EpistemicStatus.VERIFIED for p in active)
 
     def _check_budget(self) -> None:
+        if self._daily_token_budget < 0:
+            return
         used = self._state_repo.get_daily_token_usage()
         if used >= self._daily_token_budget:
             raise BudgetExceededError(f"已达当日 Token 预算上限（{used} >= {self._daily_token_budget}）。")
@@ -73,7 +102,11 @@ class CompileWikiService:
     def _record_tokens(self, tokens: int) -> None:
         self._state_repo.add_token_usage(tokens)
 
-    def _evaluate_and_extract(self, doc: DocumentEnvelope) -> DocStageResult:
+    def _evaluate_and_extract(
+        self,
+        doc: DocumentEnvelope,
+        existing_topics: list[str],
+    ) -> DocStageResult:
         self._check_budget()
         body = self._kb_repo.read_raw_body(doc)
 
@@ -88,8 +121,12 @@ class CompileWikiService:
                 extract_tokens=0,
             )
 
-        # 2. L3 原子命题与一手锚点抽取
-        propositions, extract_tokens = self._extractor_agent.extract(doc, body)
+        # 2. L3 原子命题与一手锚点抽取（注入已有规范 Topic 列表以抑制碎片化）
+        propositions, extract_tokens = self._extractor_agent.extract(
+            doc,
+            body,
+            existing_topics=existing_topics,
+        )
         return DocStageResult(
             doc=doc,
             score=score,
@@ -141,13 +178,22 @@ class CompileWikiService:
                     )
                     if target_idx is not None:
                         target = existing[target_idx]
+                        next_status = (
+                            EpistemicStatus.VERIFIED
+                            if self._has_independent_corroboration(target, candidate)
+                            else target.epistemic_status
+                        )
+                        merged_anchors = list(
+                            {
+                                UrlCanonicalizer.canonical_source_key(a.url): a
+                                for a in (*target.primary_anchors, *candidate.primary_anchors)
+                            }.values()
+                        )
                         updated = target.model_copy(
                             update={
                                 "statement": merged_statement or f"{target.statement}；补充：{candidate.statement}",
-                                "epistemic_status": EpistemicStatus.VERIFIED,
-                                "primary_anchors": list(
-                                    {a.url: a for a in (*target.primary_anchors, *candidate.primary_anchors)}.values()
-                                ),
+                                "epistemic_status": next_status,
+                                "primary_anchors": merged_anchors,
                             }
                         )
                         self._state_repo.save_proposition(updated)
@@ -189,12 +235,13 @@ class CompileWikiService:
             return summary
 
         # 阶段 1–2：并发执行各文档的 L2 Judge + L3 Extract（保持原始文档顺序）
+        existing_topics = [str(stat["topic"]) for stat in self._state_repo.list_topic_stats() if "topic" in stat]
         if len(docs) > 1 and self._max_concurrency > 1:
             workers = min(self._max_concurrency, len(docs))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                stage_results = list(pool.map(self._evaluate_and_extract, docs))
+                stage_results = list(pool.map(lambda d: self._evaluate_and_extract(d, existing_topics), docs))
         else:
-            stage_results = [self._evaluate_and_extract(doc) for doc in docs]
+            stage_results = [self._evaluate_and_extract(doc, existing_topics) for doc in docs]
 
         extracted_docs: list[DocumentEnvelope] = []
         propositions_by_topic: dict[str, list[AtomicProposition]] = {}
@@ -250,25 +297,40 @@ class CompileWikiService:
                     self._state_repo.update_document_status(doc.doc_id, DocStatus.COMPILED)
             summary.compiled_docs += len(extracted_docs)
 
-        # 阶段 4：刷新受影响主题的 Git LLM Wiki 页面并按需提交 commit
+        # 阶段 4：仅将达到高质量准入门槛的受影响主题落盘至 Git LLM Wiki 页面并按需提交 commit
         if touched_topics:
+            published_topics: list[str] = []
             for topic in sorted(touched_topics):
                 props = topic_propositions_cache.get(topic) or self._state_repo.list_propositions_by_topic(topic)
+                if not self._is_topic_wiki_eligible(props):
+                    continue
                 derived = self._state_repo.list_derived_articles_by_topic(topic)
                 self._kb_repo.write_wiki_topic(topic, props, derived)
+                published_topics.append(topic)
 
-            self._kb_repo.write_wiki_index(self._state_repo.list_topic_stats())
-            stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
-            self._kb_repo.append_wiki_log(
-                f"{stamp} | compiled={summary.compiled_docs} "
-                f"add={summary.propositions_added} upd={summary.propositions_updated} "
-                f"conflict={summary.propositions_conflicted} noop={summary.propositions_noop}"
-            )
-            summary.updated_topics = sorted(touched_topics)
+            if published_topics:
+                all_stats = self._state_repo.list_topic_stats()
+                eligible_stats: list[dict[str, int | str]] = []
+                for stat in all_stats:
+                    stat_topic = str(stat["topic"])
+                    stat_props = topic_propositions_cache.get(stat_topic)
+                    if stat_props is None:
+                        stat_props = self._state_repo.list_propositions_by_topic(stat_topic)
+                    if self._is_topic_wiki_eligible(stat_props):
+                        eligible_stats.append(stat)
 
-            if self._git_auto_commit:
-                summary.git_committed = self._kb_repo.git_commit_if_changed(
-                    f"chore(wiki): compile {summary.compiled_docs} docs across {len(touched_topics)} topics"
+                self._kb_repo.write_wiki_index(eligible_stats)
+                stamp = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
+                self._kb_repo.append_wiki_log(
+                    f"{stamp} | compiled={summary.compiled_docs} "
+                    f"add={summary.propositions_added} upd={summary.propositions_updated} "
+                    f"conflict={summary.propositions_conflicted} noop={summary.propositions_noop}"
                 )
+                summary.updated_topics = published_topics
+
+                if self._git_auto_commit:
+                    summary.git_committed = self._kb_repo.git_commit_if_changed(
+                        f"chore(wiki): compile {summary.compiled_docs} docs across {len(published_topics)} topics"
+                    )
 
         return summary

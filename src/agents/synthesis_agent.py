@@ -12,6 +12,7 @@ from src.agents.prompts.template import PromptTemplateManager
 from src.agents.tools.research_tools import ResearchToolDeps, ResearchToolset
 from src.agents.tools.writing_tools import WritingToolDeps, WritingToolset
 from src.clients.primary_source_client import PrimarySourceClient
+from src.commons.canonicalizer import UrlCanonicalizer
 from src.contracts.domains.agent_loop import AgentLoopTrace
 from src.contracts.domains.document import AtomicProposition
 from src.contracts.domains.synthesis import (
@@ -23,7 +24,7 @@ from src.contracts.domains.synthesis import (
     TopicReframe,
 )
 from src.contracts.enums.pipeline import EpistemicStatus
-from src.contracts.schemas.agent_outputs import GapAnalysisOutput, ResearchLoopOutput
+from src.contracts.schemas.agent_outputs import CitationNliOutput, GapAnalysisOutput, ResearchLoopOutput
 
 
 class DeepSynthesisAgent:
@@ -35,8 +36,18 @@ class DeepSynthesisAgent:
     _RESEARCH_USER_PROMPT_NAME: str = "research_user"
     _WRITE_SYSTEM_PROMPT_NAME: str = "synthesis_write_system"
     _WRITE_USER_PROMPT_NAME: str = "synthesis_write_user"
+    _NLI_SYSTEM_PROMPT_NAME: str = "citation_nli_system"
+    _NLI_USER_PROMPT_NAME: str = "citation_nli_user"
     _CITE_REF_RE: re.Pattern[str] = re.compile(r"\[\^([^\]]+)\]")
     _SENTENCE_SPLIT_RE: re.Pattern[str] = re.compile(r"[。！？\n]+")
+    _TABLE_SEP_RE: re.Pattern[str] = re.compile(r"^\|[\s:\-|]+\|$")
+    _META_PREAMBLE_MARKERS: tuple[str, ...] = (
+        "核验通过",
+        "以下为修订后",
+        "修订后全文",
+        "已为原有未落地断言",
+        "引用落地率",
+    )
 
     def __init__(
         self,
@@ -44,10 +55,14 @@ class DeepSynthesisAgent:
         max_requests: int = 8,
         max_revisions: int = 3,
         min_grounding_rate: float = 0.9,
+        enable_semantic_nli: bool = False,
+        nli_sample_size: int = 8,
     ) -> None:
         self._max_requests = max_requests
         self._max_revisions = max_revisions
         self._min_grounding_rate = min_grounding_rate
+        self._enable_semantic_nli = enable_semantic_nli
+        self._nli_sample_size = max(1, nli_sample_size)
         self._gap_agent: Agent[None, GapAnalysisOutput] = Agent(
             model=model,
             output_type=GapAnalysisOutput,
@@ -72,19 +87,27 @@ class DeepSynthesisAgent:
         )
         WritingToolset.register(self._write_agent)
 
+        self._nli_agent: Agent[None, CitationNliOutput] = Agent(
+            model=model,
+            output_type=CitationNliOutput,
+            instructions=PromptTemplateManager.apply_prompt_template(self._NLI_SYSTEM_PROMPT_NAME),
+            name="citation_nli_verifier_agent",
+        )
+
     def _build_citations(
         self,
         propositions: list[AtomicProposition],
         evidences: list[PrimarySourceEvidence],
     ) -> list[CitationEntry]:
         entries: list[CitationEntry] = []
-        seen_urls: set[str] = set()
+        seen_keys: set[str] = set()
         idx = 1
 
         for ev in evidences:
-            if ev.url in seen_urls:
+            canon_key = UrlCanonicalizer.canonical_source_key(ev.url)
+            if canon_key in seen_keys:
                 continue
-            seen_urls.add(ev.url)
+            seen_keys.add(canon_key)
             entries.append(
                 CitationEntry(
                     ref_id=f"p{idx}",
@@ -96,9 +119,10 @@ class DeepSynthesisAgent:
             idx += 1
 
         for prop in propositions:
-            if prop.provenance.source_url in seen_urls:
+            canon_key = UrlCanonicalizer.canonical_source_key(prop.provenance.source_url)
+            if canon_key in seen_keys:
                 continue
-            seen_urls.add(prop.provenance.source_url)
+            seen_keys.add(canon_key)
             entries.append(
                 CitationEntry(
                     ref_id=f"r{idx}",
@@ -172,6 +196,38 @@ class DeepSynthesisAgent:
         )
         return False, feedback
 
+    @classmethod
+    def _extract_claim_lines(cls, markdown_body: str) -> list[str]:
+        """提取需要核验引用的正文断言句，排除标题、代码块、分隔线、脚注定义与表格结构行。"""
+        raw_lines = markdown_body.splitlines()
+        prose_lines: list[str] = []
+        in_code_block = False
+
+        for idx, raw_line in enumerate(raw_lines):
+            s = raw_line.strip()
+            if s.startswith("```"):
+                in_code_block = not in_code_block
+                continue
+            if in_code_block or not s:
+                continue
+            if s.startswith(("#", "---", "***", "___", "[^")):
+                continue
+            if cls._TABLE_SEP_RE.match(s):
+                continue
+            # 跳过紧邻表格分隔行上方的表头行
+            if s.startswith("|") and s.endswith("|") and idx + 1 < len(raw_lines):
+                if cls._TABLE_SEP_RE.match(raw_lines[idx + 1].strip()):
+                    continue
+            prose_lines.append(s)
+
+        claims: list[str] = []
+        for line in prose_lines:
+            for seg in cls._SENTENCE_SPLIT_RE.split(line):
+                cleaned = seg.strip()
+                if len(cleaned) >= 18 and not cleaned.startswith("#"):
+                    claims.append(cleaned)
+        return claims
+
     def analyze_gaps(self, topic: str, propositions: list[AtomicProposition]) -> tuple[list[KnowledgeGap], int]:
         """扫描主题活跃命题，输出知识缺口清单。"""
         active = [p for p in propositions if p.epistemic_status != EpistemicStatus.SUPERSEDED]
@@ -234,21 +290,34 @@ class DeepSynthesisAgent:
             verifier=lambda _: self._verify_research(deps, has_searchable_hints),
             budget_checker=budget_checker,
             on_tokens=on_tokens,
+            fallback_output=ResearchLoopOutput(
+                summary="达到单轮请求上限，已保留当前轮次收集的一手源证据。",
+                sufficient=False,
+            ),
         )
         return list(deps.collected_evidences.values()), trace
+
+    @classmethod
+    def strip_meta_preamble(cls, markdown_body: str) -> str:
+        """剥离模型在正文前泄露的自检元话术（如'核验通过...以下为修订后全文'）。"""
+        stripped = markdown_body.strip()
+        lines = stripped.splitlines()
+        first_heading_idx = next((idx for idx, line in enumerate(lines) if line.lstrip().startswith("#")), None)
+        if first_heading_idx is None or first_heading_idx == 0:
+            return stripped
+        preamble = "\n".join(lines[:first_heading_idx])
+        if any(marker in preamble for marker in cls._META_PREAMBLE_MARKERS):
+            return "\n".join(lines[first_heading_idx:]).strip()
+        return stripped
 
     def verify_citations(
         self,
         markdown_body: str,
         citations: list[CitationEntry],
     ) -> CitationCheckResult:
-        """确定性核验正文内联引用 [^ref_id] 的落地率与零虚构链接约束。"""
+        """确定性核验正文内联引用 [^ref_id] 的落地率与零虚构链接约束（感知 Markdown 结构）。"""
         valid_ids = {c.ref_id for c in citations}
-        claim_lines = [
-            seg.strip()
-            for seg in self._SENTENCE_SPLIT_RE.split(markdown_body)
-            if len(seg.strip()) >= 18 and not seg.strip().startswith("#")
-        ]
+        claim_lines = self._extract_claim_lines(self.strip_meta_preamble(markdown_body))
         if not claim_lines:
             return CitationCheckResult(total_claims=0, grounded_claims=0, grounding_rate=0.0)
 
@@ -269,6 +338,47 @@ class DeepSynthesisAgent:
             ungrounded_claims=ungrounded[:10],
         )
 
+    def verify_citations_semantic(
+        self,
+        markdown_body: str,
+        ref_to_evidence: dict[str, str],
+        on_tokens: Callable[[int], None] | None = None,
+    ) -> list[str]:
+        """对抽样带引用断言执行轻量 NLI 语义蕴含核验，返回未被原文实质支撑的断言列表。"""
+        if not self._enable_semantic_nli or not ref_to_evidence:
+            return []
+        claims = self._extract_claim_lines(self.strip_meta_preamble(markdown_body))
+        sampled: list[tuple[str, str, str]] = []
+        for claim in claims:
+            refs = self._CITE_REF_RE.findall(claim)
+            matched_ref = next((r for r in refs if r in ref_to_evidence), None)
+            if matched_ref is None:
+                continue
+            sampled.append((claim, matched_ref, ref_to_evidence[matched_ref]))
+            if len(sampled) >= self._nli_sample_size:
+                break
+
+        if not sampled:
+            return []
+
+        pairs_md = "\n\n".join(
+            f"### Pair {i}\n- **ref_id**: {ref_id}\n- **claim**: {claim}\n- **evidence**: {ev[:600]}"
+            for i, (claim, ref_id, ev) in enumerate(sampled, start=1)
+        )
+        user_prompt = PromptTemplateManager.apply_prompt_template(
+            self._NLI_USER_PROMPT_NAME,
+            claim_evidence_pairs=pairs_md,
+        )
+        result = self._nli_agent.run_sync(user_prompt)
+        if on_tokens is not None and result.usage.total_tokens > 0:
+            on_tokens(result.usage.total_tokens)
+
+        unsupported: list[str] = []
+        for item in result.output.verdicts:
+            if item.verdict.strip().upper() != "SUPPORTED":
+                unsupported.append(f"[{item.verdict}][^{item.ref_id}] {item.claim[:70]} ({item.reason})")
+        return unsupported
+
     def synthesize_article(
         self,
         topic: str,
@@ -281,14 +391,27 @@ class DeepSynthesisAgent:
     ) -> tuple[SynthesizedArticle, AgentLoopTrace]:
         """运行 Draft-Verify-Revise Agent Loop 合成带引用核验的技术博文，直至引用落地率达标或达到上限。"""
         citations = self._build_citations(propositions, evidences)
-        url_to_ref = {c.url: c.ref_id for c in citations}
+        key_to_ref = {UrlCanonicalizer.canonical_source_key(c.url): c.ref_id for c in citations}
+
+        ref_to_evidence: dict[str, str] = {}
+        for ev in evidences:
+            ref_id = key_to_ref.get(UrlCanonicalizer.canonical_source_key(ev.url))
+            if ref_id is not None and ref_id not in ref_to_evidence:
+                ref_to_evidence[ref_id] = ev.excerpt
+        for prop in propositions:
+            ref_id = key_to_ref.get(UrlCanonicalizer.canonical_source_key(prop.provenance.source_url))
+            if ref_id is not None and ref_id not in ref_to_evidence:
+                ref_to_evidence[ref_id] = f"{prop.statement} | {prop.provenance.quote}"
 
         prop_block = "\n".join(
-            f"- [{url_to_ref.get(p.provenance.source_url, 'r1')}] ({p.epistemic_status.value}) {p.statement}"
+            f"- [{key_to_ref.get(UrlCanonicalizer.canonical_source_key(p.provenance.source_url), 'r1')}] "
+            f"({p.epistemic_status.value}) {p.statement}"
             for p in propositions
         )
         ev_block = "\n".join(
-            f"- [{url_to_ref[e.url]}] {e.title} ({e.url}): {e.excerpt[:500]}" for e in evidences if e.url in url_to_ref
+            f"- [{key_to_ref[UrlCanonicalizer.canonical_source_key(e.url)]}] {e.title} ({e.url}): {e.excerpt[:500]}"
+            for e in evidences
+            if UrlCanonicalizer.canonical_source_key(e.url) in key_to_ref
         )
         gap_block = "\n".join(f"- {g.question}" for g in gaps)
         reframe_block = self._format_reframe_block(reframe)
@@ -302,6 +425,20 @@ class DeepSynthesisAgent:
             gap_block=gap_block or "无",
         )
         deps = WritingToolDeps(citations=citations, verify_fn=self.verify_citations)
+
+        def _verify_draft_full(draft: str) -> tuple[bool, str]:
+            ok, feedback = self._verify_draft(draft, citations)
+            if not ok:
+                return False, feedback
+            nli_issues = self.verify_citations_semantic(draft, ref_to_evidence, on_tokens=on_tokens)
+            if nli_issues:
+                issues_md = "\n".join(f"- {item}" for item in nli_issues)
+                return (
+                    False,
+                    f"语义蕴含核验（NLI）发现以下断言未被所引原文片段实质支撑，请核对原文后改写或删去：\n{issues_md}",
+                )
+            return True, ""
+
         raw_body, trace = AgentLoopRunner.run_reflect_loop(
             loop_name="synthesis_write_reflect_loop",
             subject_key=topic,
@@ -310,11 +447,11 @@ class DeepSynthesisAgent:
             deps=deps,
             max_iterations=self._max_revisions,
             max_requests_per_iteration=self._max_requests,
-            verifier=lambda draft: self._verify_draft(draft, citations),
+            verifier=_verify_draft_full,
             budget_checker=budget_checker,
             on_tokens=on_tokens,
         )
-        body = raw_body.strip()
+        body = self.strip_meta_preamble(raw_body)
         check = self.verify_citations(body, citations)
 
         slug = f"{topic}-{datetime.now(tz=UTC).strftime('%Y%m%d')}"

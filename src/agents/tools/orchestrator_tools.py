@@ -65,6 +65,22 @@ class OrchestratorToolset:
             return json.dumps(payload, ensure_ascii=False)
 
         @agent.tool
+        async def ingest_all_sources(
+            ctx: RunContext[OrchestratorToolDeps],
+            keywords: str = "",
+            query_key: str = "",
+        ) -> str:
+            """从配置好的多数据源异步并发采集最新增量文档并执行 L1 去重与启发式过滤。"""
+            kw_list = [kw.strip() for kw in keywords.split(",") if kw.strip()]
+            resolved_query_key = query_key.strip() or None
+            ctx.deps.actions_taken.append(f"ingest_all_sources:{resolved_query_key or 'default'}")
+            summary = await ctx.deps.pipeline.run_ingest_all(
+                keywords=kw_list or None,
+                query_key=resolved_query_key,
+            )
+            return json.dumps(summary.model_dump(mode="json"), ensure_ascii=False)
+
+        @agent.tool
         async def compile_pending_documents(ctx: RunContext[OrchestratorToolDeps], limit: int = 20) -> str:
             """执行 L2 质量评估、L3 增量融合与 L4 Git Wiki 编译，处理待编译的 ACCEPTED 文档。"""
             bounded = max(1, min(limit, 50))

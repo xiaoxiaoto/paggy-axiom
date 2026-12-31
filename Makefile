@@ -1,7 +1,13 @@
-.PHONY: dev lint format typecheck arch-check test check-all
+.PHONY: dev lint format typecheck arch-check test check-all wechat-up wechat-down
 
 dev:
 	uv run main.py
+
+wechat-up:
+	docker compose -f docker-compose.wechat.yml up -d
+
+wechat-down:
+	docker compose -f docker-compose.wechat.yml down
 
 lint:
 	uv run ruff check
